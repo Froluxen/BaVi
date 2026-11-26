@@ -1,0 +1,16 @@
+@import "tailwindcss";
+
+body {
+  margin: 0;
+  background: #fffbeb;
+}
+
+/* Zona segura: evita que la barra de estado y los botones del sistema
+   solapen la app en teléfonos con pantalla completa. */
+.arriba-segura {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.abajo-segura {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}

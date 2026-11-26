@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Piloto Ollama: solo se permite HTTP sin cifrar hacia loopback (el túnel
+     USB adb reverse). Todo lo demás sigue con el bloqueo por defecto. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">127.0.0.1</domain>
+        <domain includeSubdomains="true">localhost</domain>
+    </domain-config>
+</network-security-config>
