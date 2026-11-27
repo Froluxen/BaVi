@@ -57,8 +57,11 @@ try {
     }
     // 4. borrar SOLO mis producciones/movimientos de prueba (del producto demo)
     const prods = await db.producciones.where('producto_id').equals(prod.id).toArray();
+    const movsProd = await db.movimientos.toArray();
     for (const p of prods) {
-      await db.movimientos.where('referencia_id').equals(p.id).delete();
+      for (const m of movsProd) {
+        if (m.referencia_id === p.id) await db.movimientos.delete(m.id);
+      }
       await db.producciones.delete(p.id);
     }
     const idsIns = Object.values(ids);
