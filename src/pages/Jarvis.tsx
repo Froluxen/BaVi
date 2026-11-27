@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { procesar } from '../lib/jarvis'
 import { db } from '../lib/db'
 import { asegurarCerebro, useEstadoMotor } from '../lib/ia/cerebro'
+import { hayOllama, leerOllama } from '../lib/ia/remoto'
 import { revisarModelo, useEstadoModelo } from '../lib/ia/modelo'
 import { callar, escucharUnaVez, hablar, vozDisponible } from '../lib/voice'
 
@@ -29,12 +30,34 @@ export default function Jarvis() {
   const modelo = useEstadoModelo()
   const modoCerebro = useLiveQuery(async () => (await db.config.get('cerebro'))?.value ?? 'ia', [])
   const pilotoOllama = useLiveQuery(async () => (await db.config.get('ollama_modo'))?.value === 'presentacion', [])
+  // El túnel ADB es efímero: el pill debe mostrar si el PC responde DE VERDAD,
+  // no solo si el piloto está encendido en la configuración.
+  const [ollamaListo, setOllamaListo] = useState<boolean | null>(null)
 
   useEffect(() => {
     db.config.get('voz_on').then((c) => {
       if (c?.value === '0') setVozAlta(false)
     })
   }, [])
+
+  useEffect(() => {
+    if (!pilotoOllama) {
+      setOllamaListo(null)
+      return
+    }
+    let vivo = true
+    const sondear = async () => {
+      const cfg = await leerOllama()
+      const ok = await hayOllama(cfg.url)
+      if (vivo) setOllamaListo(ok)
+    }
+    void sondear()
+    const timer = setInterval(() => void sondear(), 5000)
+    return () => {
+      vivo = false
+      clearInterval(timer)
+    }
+  }, [pilotoOllama])
 
   // Precarga del modelo local (si existe) al abrir la pantalla: la primera
   // frase de la sesión no tiene que esperar la carga.
@@ -52,7 +75,11 @@ export default function Jarvis() {
 
   /** Pill con el cerebro activo: Ollama del PC, IA local, reglas o carga. */
   function estadoCerebro(): { texto: string; tono: string } {
-    if (pilotoOllama) return { texto: 'Ollama PC (piloto)', tono: 'bg-sky-100 text-sky-800' }
+    if (pilotoOllama) {
+      if (ollamaListo === false) return { texto: 'Ollama PC sin cable · reglas', tono: 'bg-amber-100 text-amber-800' }
+      if (ollamaListo === null) return { texto: 'Ollama PC (comprobando…)', tono: 'bg-sky-100 text-sky-800' }
+      return { texto: 'Ollama PC (piloto)', tono: 'bg-sky-100 text-sky-800' }
+    }
     if (modoCerebro === 'reglas') return { texto: 'Modo reglas', tono: 'bg-stone-200 text-stone-700' }
     if (motor.fase === 'cargando') return { texto: `Cargando IA local ${motor.progreso}%`, tono: 'bg-blue-100 text-blue-800' }
     if (motor.fase === 'listo') return { texto: 'IA local activa', tono: 'bg-emerald-100 text-emerald-800' }
