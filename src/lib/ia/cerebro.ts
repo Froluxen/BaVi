@@ -133,6 +133,8 @@ export interface OpcionesCompletar {
   noThink?: boolean
   /** Plantilla de chat a medida (xLAM: sin el preámbulo de rechazo). */
   chatTemplate?: string
+  /** Diagnóstico: recibe la salida cruda antes de recortarla al JSON. */
+  onSalida?: (r: { bruto: string; razonamiento: string; tokens: number; ms: number }) => void
 }
 
 /**
@@ -146,7 +148,8 @@ export async function completarJson(
   const c = await asegurarCerebro()
   if (!c) return null
   if (enCurso) return null // solapar generaciones corrompe el contexto (antes crasheaba)
-  const { temperature = 0.6, nPredict = 100, noThink = true, chatTemplate } = opts
+  const { temperature = 0.6, nPredict = 100, noThink = true, chatTemplate, onSalida } = opts
+  const t0 = Date.now()
   enCurso = true
   try {
     // Qwen3 piensa por defecto (bloques de razonamiento): /no_think en el
@@ -171,7 +174,47 @@ export async function completarJson(
       c.stopCompletion().catch(() => undefined)
     })
     if (!r) return null
-    return normalizarSalida(r.content || r.text || '')
+    const bruto = r.content || r.text || ''
+    onSalida?.({
+      bruto,
+      razonamiento: r.reasoning_content || '',
+      tokens: r.tokens_predicted,
+      ms: Date.now() - t0,
+    })
+    return normalizarSalida(bruto)
+  } finally {
+    enCurso = false
+  }
+}
+
+/**
+ * Diagnóstico: deja el razonamiento ACTIVADO y devuelve la salida completa
+ * (sin recortar al JSON), para ver "cómo piensa" el modelo. Es más lento que
+ * completarJson, así que no se usa en el flujo normal.
+ */
+export async function completarConRazonamiento(
+  mensajes: LlamaCppOAICompatibleMessage[],
+  opts: { nPredict?: number; temperature?: number } = {},
+): Promise<{ bruto: string; razonamiento: string; tokens: number; ms: number } | null> {
+  const c = await asegurarCerebro()
+  if (!c) return null
+  if (enCurso) return null
+  const { nPredict = 512, temperature = 0.6 } = opts
+  enCurso = true
+  const t0 = Date.now()
+  try {
+    const r = await conTimeout(
+      c.completion({ messages: mensajes, n_predict: nPredict, temperature, top_p: 0.9 }),
+      120_000,
+      () => c.stopCompletion().catch(() => undefined),
+    )
+    if (!r) return null
+    return {
+      bruto: r.text || r.content || '',
+      razonamiento: r.reasoning_content || '',
+      tokens: r.tokens_predicted,
+      ms: Date.now() - t0,
+    }
   } finally {
     enCurso = false
   }

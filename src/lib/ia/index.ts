@@ -8,8 +8,9 @@ import { db } from '../db'
 import { hayPendiente } from '../pendiente'
 import { resolverEntidad } from '../parser'
 import { decodificarDecisiones, decidirAcciones, type Catalogo, type ResultadoIA } from './adaptador'
-import { asegurarCerebro, completarJson } from './cerebro'
+import { asegurarCerebro, completarConRazonamiento, completarJson } from './cerebro'
 import { systemPrompt } from './prompt'
+import { trazar } from './traza'
 
 export interface Turno {
   rol: 'yo' | 'bavi'
@@ -61,12 +62,66 @@ export async function decidirIA(texto: string, historial: Turno[] = []): Promise
       { role: 'user' as const, content: t },
     ]
 
-    const bruto = await completarJson(mensajes, { temperature: 0.6, nPredict: 100, noThink: true })
+    const prompt = mensajes[0].content
+    const t0 = Date.now()
+    const captura: { salida?: { bruto: string; razonamiento: string; tokens: number; ms: number } } = {}
+    const bruto = await completarJson(mensajes, {
+      temperature: 0.6,
+      nPredict: 100,
+      noThink: true,
+      onSalida: (r) => {
+        captura.salida = r
+      },
+    })
     const decs = decodificarDecisiones(bruto ?? '')
-    if (decs.length === 0) return null
-    return await decidirAcciones(decs, catalogoReal())
+    if (decs.length === 0) {
+      trazar('ia-local', {
+        frase: t,
+        ms: Date.now() - t0,
+        prompt,
+        bruto: captura.salida?.bruto,
+        razonamiento: captura.salida?.razonamiento,
+        nota: 'sin JSON usable → reglas',
+      })
+      return null
+    }
+    const res = await decidirAcciones(decs, catalogoReal())
+    trazar('ia-local', {
+      frase: t,
+      ms: Date.now() - t0,
+      prompt,
+      bruto: captura.salida?.bruto,
+      razonamiento: captura.salida?.razonamiento,
+      decision: decs,
+      nota: res ? `tool=${decs.map((d) => d.tool).join(',')}` : 'el adaptador no resolvió → reglas',
+    })
+    return res
   } catch (e) {
     console.warn('[jarvis-ia] fallback a reglas:', e)
     return null
   }
+}
+
+/**
+ * Diagnóstico: fuerza al modelo local a razonar en voz alta (sin /no_think)
+ * y devuelve todo lo que escribió. Se expone como __bakedvis.pensar().
+ */
+export async function pensarLocal(texto: string): Promise<string> {
+  const t = texto.trim()
+  if (!t) return 'Dime una frase para que el modelo piense.'
+  const prompt = await systemPrompt()
+  const r = await completarConRazonamiento([
+    { role: 'system', content: prompt },
+    { role: 'user', content: t },
+  ])
+  if (!r) return 'El modelo local no está disponible (sin descargar, ocupado o no soportado).'
+  trazar('ia-local', {
+    frase: t,
+    ms: r.ms,
+    prompt,
+    bruto: r.bruto,
+    razonamiento: r.razonamiento,
+    nota: `pensando · ${r.tokens} tokens`,
+  })
+  return (r.razonamiento.trim() || r.bruto.trim() || '(sin salida)')
 }

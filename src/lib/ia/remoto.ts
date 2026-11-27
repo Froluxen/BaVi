@@ -9,6 +9,7 @@ import { db } from '../db'
 import { decodificarDecisiones, decidirAcciones, type ResultadoIA } from './adaptador'
 import { catalogoReal, type Turno } from './index'
 import { systemPrompt } from './prompt'
+import { trazar } from './traza'
 
 export const OLLAMA_DEFECTO = {
   url: 'http://127.0.0.1:11434',
@@ -91,12 +92,20 @@ const TURNO_MAX = 220
 export async function decidirRemoto(texto: string, historial: Turno[] = []): Promise<ResultadoIA | null> {
   const t = texto.trim()
   if (!t) return null
+  const t0 = Date.now()
   try {
     const cerebro = (await leerClave('cerebro')) ?? 'ia'
     if (cerebro === 'reglas') return null // modo reglas manda también aquí
     const { activo, url, modelo } = await leerOllama()
     if (!activo) return null
-    if (!(await hayOllama(url))) return null
+    if (!(await hayOllama(url))) {
+      trazar('ollama-pc', {
+        frase: t,
+        ms: Date.now() - t0,
+        nota: `PC inalcanzable en ${url} → reglas`,
+      })
+      return null
+    }
 
     const mensajes = [
       { role: 'system', content: await systemPrompt() },
@@ -126,13 +135,102 @@ export async function decidirRemoto(texto: string, historial: Turno[] = []): Pro
       60_000,
       () => ctl.abort(),
     )
-    if (!r || !r.ok) return null
-    const j = (await r.json()) as { message?: { content?: string } }
-    const decs = decodificarDecisiones((j.message?.content ?? '').trim())
-    if (decs.length === 0) return null
-    return await decidirAcciones(decs, catalogoReal())
+    if (!r || !r.ok) {
+      trazar('ollama-pc', {
+        frase: t,
+        ms: Date.now() - t0,
+        nota: `HTTP ${r?.status ?? 'sin respuesta'} → reglas`,
+      })
+      return null
+    }
+    const j = (await r.json()) as { message?: { content?: string; thinking?: string } }
+    const bruto = (j.message?.content ?? '').trim()
+    const razonamiento = (j.message?.thinking ?? '').trim()
+    const decs = decodificarDecisiones(bruto)
+    if (decs.length === 0) {
+      trazar('ollama-pc', {
+        frase: t,
+        ms: Date.now() - t0,
+        prompt: mensajes[0].content,
+        bruto,
+        razonamiento,
+        nota: 'sin JSON usable → reglas',
+      })
+      return null
+    }
+    const res = await decidirAcciones(decs, catalogoReal())
+    trazar('ollama-pc', {
+      frase: t,
+      ms: Date.now() - t0,
+      prompt: mensajes[0].content,
+      bruto,
+      razonamiento,
+      decision: decs,
+      nota: res ? `tool=${decs.map((d) => d.tool).join(',')}` : 'el adaptador no resolvió → reglas',
+    })
+    return res
   } catch (e) {
     console.warn('[jarvis-ollama] fallback:', e)
+    trazar('ollama-pc', {
+      frase: t,
+      ms: Date.now() - t0,
+      nota: `error: ${e instanceof Error ? e.message : String(e)} → reglas`,
+    })
     return null
+  }
+}
+
+/**
+ * Diagnóstico: pide al Ollama del PC que piense en voz alta (think: true) y
+ * devuelve su bloque de razonamiento. NO decide ni ejecuta nada: es solo para
+ * ver el proceso. En el flujo normal se usa think: false para que el modelo
+ * termine el JSON dentro del presupuesto de tokens.
+ *
+ * Se expone como __bakedvis.pensarPC("...").
+ */
+export async function pensarRemoto(texto: string): Promise<string> {
+  const t = texto.trim()
+  if (!t) return 'Dime una frase para que el modelo piense.'
+  const { activo, url, modelo } = await leerOllama()
+  if (!activo) return 'El piloto Ollama está apagado (Ajustes → Piloto Ollama).'
+  if (!(await hayOllama(url))) return 'El PC no responde: revisa el cable y `adb reverse tcp:11434 tcp:11434`.'
+  try {
+    const prompt = await systemPrompt()
+    const ctl = new AbortController()
+    const t0 = Date.now()
+    const r = await conTope(
+      fetch(`${url}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: modelo,
+          messages: [
+            { role: 'system', content: prompt },
+            { role: 'user', content: t },
+          ],
+          stream: false,
+          think: true,
+          options: { temperature: 0.6, num_predict: 512 },
+        }),
+        signal: ctl.signal,
+      }),
+      120_000,
+      () => ctl.abort(),
+    )
+    if (!r || !r.ok) return `Ollama respondió ${r?.status ?? 'sin respuesta'}.`
+    const j = (await r.json()) as { message?: { content?: string; thinking?: string } }
+    const razonamiento = (j.message?.thinking ?? '').trim()
+    const content = (j.message?.content ?? '').trim()
+    trazar('ollama-pc', {
+      frase: t,
+      ms: Date.now() - t0,
+      prompt,
+      bruto: content,
+      razonamiento,
+      nota: 'pensando en voz alta (diagnóstico)',
+    })
+    return razonamiento || content || '(el modelo no devolvió texto)'
+  } catch (e) {
+    return `Error pidiendo razonamiento: ${e instanceof Error ? e.message : String(e)}`
   }
 }

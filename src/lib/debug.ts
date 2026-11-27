@@ -6,8 +6,8 @@
 import { db } from './db'
 import { asegurarCerebro, completarJson, leerEstadoMotor, liberarCerebro } from './ia/cerebro'
 import { borrarModelo, descargarModelo, leerEstadoModelo, revisarModelo } from './ia/modelo'
-import { decidirIA } from './ia'
-import { decidirRemoto, hayOllama, leerOllama } from './ia/remoto'
+import { decidirIA, pensarLocal } from './ia'
+import { decidirRemoto, hayOllama, leerOllama, pensarRemoto } from './ia/remoto'
 import { mensajeXLAM } from './ia/xlam'
 import { procesar } from './jarvis'
 import { parse } from './parser'
@@ -20,6 +20,8 @@ export function instalarDepuracion(): void {
     procesar,
     parse,
     decidirIA,
+    pensar: pensarLocal,
+    pensarPC: pensarRemoto,
     decidirRemoto,
     leerOllama,
     hayOllama,

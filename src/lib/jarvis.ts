@@ -22,6 +22,7 @@ import {
 import { db } from './db'
 import { decidirIA, type Turno } from './ia'
 import { decidirRemoto } from './ia/remoto'
+import { trazar } from './ia/traza'
 import { procesarSetup } from './setup'
 import type { ParsedCommand } from './intent'
 import { normalizar } from './numeros'
@@ -383,10 +384,14 @@ export async function procesar(texto: string, historial: Turno[] = []): Promise<
   try {
     // 0) Setup con IA: si está activo, es dueño de la conversación.
     const setup = await procesarSetup(texto)
-    if (setup !== null) return { texto: setup }
+    if (setup !== null) {
+      trazar('setup', { frase: texto, nota: 'flujo de configuración' })
+      return { texto: setup }
+    }
     const p = leerPendiente()
     // Aclaración pendiente tiene prioridad (salvo "no", que cancela)
     if (p?.tipo === 'elegir' && !/^(no|cancela)/i.test(texto.trim())) {
+      trazar('pendiente', { frase: texto, nota: `${p.tipo} → reglas` })
       return { texto: await resolverElegir(texto) }
     }
     // 1) Piloto presentación: Ollama del PC primero (sin pendiente).
@@ -402,7 +407,14 @@ export async function procesar(texto: string, historial: Turno[] = []): Promise<
     const res = await parse(texto)
     const reglasResuelven =
       res.comandos.length > 0 || res.error === 'aclarar' || (res.error !== undefined && !res.error.startsWith('No entendí. Prueba'))
-    if (reglasResuelven) return { texto: await ejecutarParseo(res) }
+    if (reglasResuelven) {
+      trazar('reglas', {
+        frase: texto,
+        decision: res.comandos,
+        nota: res.error ? `error: ${res.error}` : 'el parser de reglas resolvió',
+      })
+      return { texto: await ejecutarParseo(res) }
+    }
     // 3) IA local como respaldo para lo que las reglas no cubren, con tope
     // de 25 s: una espera larga para terminar sin entender es peor UX.
     // (decidirIA devuelve null si hay pendiente o si está desactivada)
@@ -410,6 +422,7 @@ export async function procesar(texto: string, historial: Turno[] = []): Promise<
     if (ia?.tipo === 'texto') return { texto: ia.texto }
     if (ia?.tipo === 'comandos') return { texto: await ejecutarComandos(ia.comandos) }
     // 4) Ni piloto, ni reglas ni IA: el mensaje de ayuda de las reglas
+    trazar('reglas', { frase: texto, nota: 'nadie entendió; mensaje de ayuda' })
     return { texto: await ejecutarParseo(res) }
   } catch (e) {
     return { texto: e instanceof Error ? e.message : 'Ocurrió un error procesando tu mensaje.' }
